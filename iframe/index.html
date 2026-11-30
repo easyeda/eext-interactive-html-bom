@@ -5627,24 +5627,6 @@ function parseElibSilk(text){
       });
     }
   }
-  // Imported/custom footprints can store an R rectangle's width or height in
-  // the opposite local direction. Pick the orientation that actually encloses
-  // the footprint pads; this keeps the correction local to library silk only.
-  ['F','B'].forEach(function(side){
-    items[side].forEach(function(item){
-      var p=item.path;if(!Array.isArray(p)||String(p[0]).toUpperCase()!=='R'||p.length<6||!items.pads.length)return;
-      var x=Number(p[1])||0,y=Number(p[2])||0,w=Math.abs(Number(p[3])||0),h=Math.abs(Number(p[4])||0);
-      if(!w||!h)return;
-      var choices=[
-        {x:x,y:y,sx:1,sy:1},{x:x-w,y:y,sx:-1,sy:1},
-        {x:x,y:y-h,sx:1,sy:-1},{x:x-w,y:y-h,sx:-1,sy:-1}
-      ];
-      choices.forEach(function(c){c.score=items.pads.reduce(function(n,pad){return n+(pad.x>=c.x-1&&pad.x<=c.x+w+1&&pad.y>=c.y-1&&pad.y<=c.y+h+1?1:0);},0);});
-      choices.sort(function(a,b){return b.score-a.score;});
-      var best=choices[0],normal=choices.find(function(c){return c.sx===1&&c.sy===1;});
-      if(best.score>normal.score&&best.score>0){p[1]=best.x;p[2]=best.y;p[3]=w;p[4]=h;}
-    });
-  });
   return items;
 }
 // Transform footprint-library coordinates into the viewer's negated PCB world Y.
@@ -5667,15 +5649,18 @@ function fpArcAngle(angle,layer,matrix){
   return matrix&&matrix.a*matrix.d-matrix.b*matrix.c<0?angle:-angle;
 }
 function fpRoundedRectToSvg(x,y,w,h,r,rectRot,cx,cy,rot,layer,matrix){
+  // R starts at the top-left corner. Height runs down in the Y-up library.
+  var sx=Math.sign(w),sy=-Math.sign(h);
+  w=Math.abs(w);h=Math.abs(h);
   r=Math.max(0,Math.min(r,w/2,h/2));
   var rr=rectRot*Math.PI/180,cr=Math.cos(rr),sr=Math.sin(rr);
-  var point=function(px,py){var dx=px-x,dy=py-y;return fpToGlobal(x+dx*cr-dy*sr,y+dx*sr+dy*cr,cx,cy,rot,layer,matrix);};
+  var point=function(px,py){var dx=px*sx,dy=py*sy;return fpToGlobal(x+dx*cr-dy*sr,y+dx*sr+dy*cr,cx,cy,rot,layer,matrix);};
   var move=function(p){return 'M '+p[0]+','+p[1];};
   var line=function(p){return 'L '+p[0]+','+p[1];};
-  var arc=function(from,to){return arcC(from[0],from[1],to[0],to[1],fpArcAngle(Math.PI/2,layer,matrix));};
-  var p0=point(x+r,y),p1=point(x+w-r,y),p2=point(x+w,y+r),p3=point(x+w,y+h-r);
-  var p4=point(x+w-r,y+h),p5=point(x+r,y+h),p6=point(x,y+h-r),p7=point(x,y+r);
-  if(!r)return [move(point(x,y)),line(point(x+w,y)),line(point(x+w,y+h)),line(point(x,y+h)),'Z'].join(' ');
+  var arc=function(from,to){return arcC(from[0],from[1],to[0],to[1],fpArcAngle(sx*sy*Math.PI/2,layer,matrix));};
+  var p0=point(r,0),p1=point(w-r,0),p2=point(w,r),p3=point(w,h-r);
+  var p4=point(w-r,h),p5=point(r,h),p6=point(0,h-r),p7=point(0,r);
+  if(!r)return [move(point(0,0)),line(point(w,0)),line(point(w,h)),line(point(0,h)),'Z'].join(' ');
   return [move(p0),line(p1),arc(p1,p2),line(p3),arc(p3,p4),line(p5),arc(p5,p6),line(p7),arc(p7,p0),'Z'].join(' ');
 }
 function fpSilkToSvg(item,cx,cy,rot,layer,originOffset,matrix){
@@ -5714,11 +5699,14 @@ function fpSilkToSvg(item,cx,cy,rot,layer,originOffset,matrix){
         // isCCW and/or roundRadius, so only consume fields that are present.
         var rx=path[i+1],ry=path[i+2],rw=path[i+3],rh=path[i+4],rrot=path[i+5]||0;
         var hasModernRadius=i+7<path.length&&typeof path[i+7]==='number';
-        var rrr=hasModernRadius?path[i+7]:0;
+        var hasLegacyRadius=!hasModernRadius&&typeof path[i+6]==='number';
+        var rrr=hasModernRadius?path[i+7]:(hasLegacyRadius?path[i+6]:0);
         parts.push(fpRoundedRectToSvg(rx+ox,ry+oy,rw,rh,rrr,rrot,cx,cy,rot,layer,matrix));
-        var rectStart=transform(rx+Math.min(rrr,rw/2),ry);
+        var radius=Math.max(0,Math.min(rrr,Math.abs(rw)/2,Math.abs(rh)/2));
+        var angle=rrot*Math.PI/180,offset=radius*Math.sign(rw);
+        var rectStart=transform(rx+offset*Math.cos(angle),ry+offset*Math.sin(angle));
         prevX=rectStart[0];prevY=rectStart[1];
-        i+=hasModernRadius?8:6;first=false;
+        i+=hasModernRadius?8:(hasLegacyRadius||typeof path[i+6]==='boolean'?7:6);first=false;
       } else {i++;}
     } else if(typeof c==='number'&&i+1<path.length){
       var pt=transform(c,path[i+1]);
